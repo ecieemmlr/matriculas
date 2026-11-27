@@ -425,12 +425,18 @@
     const vagas = turmas.reduce((s, t) => s + t.vagas, 0);
     const ocup = turmas.reduce((s, t) => s + t.ocupadas, 0);
     const comPend = mats.filter((m) => pendencias(m).length > 0).length;
+    let aRevisar = 0;
+    try {
+      const r = await sb.from("alunos").select("id", { count: "exact", head: true }).eq("status_cadastro", "a_revisar");
+      if (!r.error) aRevisar = r.count || 0;
+    } catch (_) { /* banco ainda sem o campo de revisão */ }
     $("#conteudo").innerHTML = `
       <h2>Painel – ${esc(state.ano)}</h2>
       <div class="kpis">
         <div class="kpi"><b>${ocup}</b><span>matrículas ativas</span></div>
         <div class="kpi"><b>${Math.max(vagas - ocup, 0)}</b><span>vagas livres (de ${vagas})</span></div>
         <div class="kpi"><b>${comPend}</b><span>matrículas com documentos pendentes</span></div>
+        ${aRevisar ? `<div class="kpi"><b>${aRevisar}</b><span>cadastros importados aguardando revisão (em Estudantes)</span></div>` : ""}
       </div>
       ${
         turmas.length
@@ -455,6 +461,11 @@
       <div class="barra-ferr">
         <h2>Estudantes</h2>
         <input type="search" id="busca-aluno" placeholder="Buscar por nome ou CPF…" autocomplete="off">
+        <select id="filtro-status" title="Filtrar por situação do cadastro">
+          <option value="">Todos os cadastros</option>
+          <option value="a_revisar">A revisar</option>
+          <option value="revisado">Revisados</option>
+        </select>
         ${podeEditar() ? '<button class="btn primary" id="novo-aluno">+ Novo estudante</button>' : ""}
       </div>
       <div id="lista-alunos"></div>`;
@@ -464,9 +475,10 @@
       const termo = $("#busca-aluno").value.trim().replace(/[,()%*\\]/g, " ");
       let q = sb
         .from("alunos")
-        .select("id,nome,data_nascimento,cpf,telefone,foto_path,responsaveis(ordem,nome,telefone)")
+        .select("id,nome,data_nascimento,cpf,telefone,foto_path,status_cadastro,responsaveis(ordem,nome,telefone)")
         .order("nome")
-        .limit(200);
+        .limit(500);
+      if ($("#filtro-status").value) q = q.eq("status_cadastro", $("#filtro-status").value);
       if (termo) {
         const d = digits(termo);
         q = q.or(d.length >= 3 ? `nome.ilike.%${termo}%,cpf.ilike.%${d}%` : `nome.ilike.%${termo}%`);
@@ -476,25 +488,27 @@
         lista.innerHTML = '<p class="muted">Nenhum estudante encontrado.</p>';
         return;
       }
-      lista.innerHTML = `<div class="tabela-wrap"><table><thead><tr><th>Nome civil</th><th>Nascimento</th><th>Filiação</th><th>Telefone</th><th>Foto</th><th></th></tr></thead><tbody>
+      lista.innerHTML = `<div class="tabela-wrap"><table><thead><tr><th>Nome civil</th><th>Nascimento</th><th>Filiação</th><th>Telefone</th><th>Cadastro</th><th>Foto</th><th></th></tr></thead><tbody>
         ${alunos
           .map((a) => {
             const r = (a.responsaveis || []).slice().sort((x, y) => x.ordem - y.ordem)[0] || {};
             return `<tr>
               <td>${esc(a.nome)}</td><td>${fmtData(a.data_nascimento)}</td><td>${esc(r.nome)}</td>
               <td>${esc(a.telefone || r.telefone)}</td>
+              <td>${a.status_cadastro === "a_revisar" ? '<span class="tag aviso">A revisar</span>' : '<span class="tag ok">Revisado</span>'}</td>
               <td>${a.foto_path ? '<span class="tag ok">Sim</span>' : '<span class="tag aviso">Falta</span>'}</td>
               <td class="acoes">
-                <button class="link" data-acao="abrir" data-id="${a.id}">${podeEditar() ? "Editar" : "Ver"}</button>
-                ${podeEditar() ? `<button class="link" data-acao="matricular" data-id="${a.id}">Matricular</button>` : ""}
+                <button class="link" data-acao="abrir" data-id="${a.id}">${podeEditar() ? (a.status_cadastro === "a_revisar" ? "Revisar" : "Editar") : "Ver"}</button>
+                ${podeEditar() && a.status_cadastro !== "a_revisar" ? `<button class="link" data-acao="matricular" data-id="${a.id}">Matricular</button>` : ""}
                 ${ehDirecao() ? `<button class="link perigo" data-acao="excluir" data-id="${a.id}">Excluir</button>` : ""}
               </td></tr>`;
           })
           .join("")}
         </tbody></table></div>
-        <p class="muted">${alunos.length} estudante(s)${alunos.length === 200 ? " (mostrando os 200 primeiros; use a busca)" : ""}.</p>`;
+        <p class="muted">${alunos.length} estudante(s)${alunos.length === 500 ? " (mostrando os 500 primeiros; use a busca ou o filtro)" : ""}.</p>`;
     });
 
+    $("#filtro-status").addEventListener("change", carregar);
     let t;
     $("#busca-aluno").addEventListener("input", () => {
       clearTimeout(t);
@@ -544,6 +558,8 @@
             : ""
         }`;
     };
+    const selOpt = (campo, rotulo, lista) =>
+      `<label>${rotulo}<select name="${campo}">${opts(["", ...lista, ...(A[campo] && !lista.includes(A[campo]) ? [A[campo]] : [])], A[campo] || "")}</select></label>`;
     const bloco = (o) => `
       <fieldset class="filiacao"><legend id="leg-r${o}">${esc(rot[o - 1])}</legend>
         <input type="hidden" name="r${o}_id" value="${val(r(o).id)}">
@@ -553,11 +569,21 @@
           <label>CPF<input name="r${o}_cpf" inputmode="numeric" value="${val(fmtCPF(r(o).cpf))}"></label>
           <label>Telefone<input type="tel" name="r${o}_tel" value="${val(r(o).telefone)}"></label>
           <label>E-mail<input type="email" name="r${o}_email" value="${val(r(o).email)}"></label>
+          <label>RG<input name="r${o}_rg" value="${val(r(o).rg)}"></label>
+          <label>Profissão<input name="r${o}_profissao" value="${val(r(o).profissao)}"></label>
+          <label class="c2">Endereço<input name="r${o}_endereco" value="${val(r(o).endereco)}"></label>
         </div>
       </fieldset>`;
 
     return `<form id="form-aluno" class="modal-corpo" autocomplete="off" novalidate>
-      <h3>${a.id ? esc(a.nome) : "Novo estudante"}</h3>
+      <h3>${a.id ? esc(a.nome) : "Novo estudante"} ${a.status_cadastro === "a_revisar" ? '<span class="tag aviso">A revisar</span>' : ""}</h3>
+      ${
+        a.status_cadastro === "a_revisar"
+          ? `<div class="aviso-revisao"><b>Cadastro importado do sistema antigo.</b> Confira cada campo com os documentos ou com o responsável, corrija o que for preciso
+            e clique em <b>Salvar e marcar como revisado</b>. Só depois disso o estudante poderá ser matriculado. Use <b>Salvar</b> para guardar o que já corrigiu e continuar depois.
+            Informações do sistema antigo que não couberam nos campos estão em <b>Observações</b>.</div>`
+          : ""
+      }
       <fieldset ${ro ? "disabled" : ""}>
 
         <h4>Foto 3x4</h4>
@@ -575,8 +601,10 @@
         <h4>Identificação</h4>
         <div class="grade">
           <label class="c2">Nome civil *<input name="nome" value="${val(A.nome)}"></label>
+          ${selOpt("tipo_estudante", "Tipo de estudante", ["Novato", "Veterano"])}
           <label>CPF *<input name="cpf" inputmode="numeric" value="${val(fmtCPF(A.cpf))}"></label>
           <label>Nº da certidão de nascimento<input name="certidao_nascimento" inputmode="numeric" value="${val(A.certidao_nascimento)}"></label>
+          ${selOpt("tipo_certidao", "Tipo de certidão", ["Novo", "Antigo"])}
           <label>Data de nascimento * <b id="idade-aluno" class="idade"></b><input type="date" name="data_nascimento" value="${val(A.data_nascimento)}"></label>
           <label>Sexo<select name="sexo">${opts(["", "Feminino", "Masculino"], A.sexo || "")}</select></label>
           <label>Raça/cor<select name="cor_raca">${opts(["", ...cfg.RACAS], A.cor_raca || "")}</select></label>
@@ -584,7 +612,9 @@
           <label>Município de nascimento<input name="municipio_nascimento" value="${val(A.municipio_nascimento)}"></label>
           <label>UF de nascimento<select name="uf_nascimento">${opts(["", ...UFS], A.uf_nascimento || "")}</select></label>
           <label>RG<input name="rg" value="${val(A.rg)}"></label>
+          ${selOpt("tipo_rg", "Tipo de RG", ["Novo", "Antigo"])}
           <label>NIS<input name="nis" inputmode="numeric" value="${val(A.nis)}"></label>
+          <label>Cartão SUS<input name="cartao_sus" inputmode="numeric" value="${val(A.cartao_sus)}"></label>
           <label>Telefone do estudante<input type="tel" name="telefone" value="${val(A.telefone)}"></label>
           <label>E-mail do estudante<input type="email" name="email" value="${val(A.email)}"></label>
         </div>
@@ -623,11 +653,14 @@
         <div class="grade">
           <label>Tamanho do fardamento<select name="fardamento"><option value="">Selecione</option>${[...["PP","P","M","G","GG"], ...(A.fardamento && !["PP","P","M","G","GG"].includes(A.fardamento) ? [A.fardamento] : [])].map((x) => `<option value="${esc(x)}"${A.fardamento === x ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
           <label>Nº do calçado<input type="number" name="calcado" min="10" max="60" value="${val(A.calcado)}"></label>
+          <label>Tamanho da calça<input name="tamanho_calca" value="${val(A.tamanho_calca)}"></label>
           <label>Peso (kg)<input name="peso_kg" inputmode="decimal" value="${val(A.peso_kg)}"></label>
           <label>Altura (cm)<input type="number" name="altura_cm" min="30" max="260" value="${val(A.altura_cm)}"></label>
           ${sn("restricao_alimentar", "Possui restrição alimentar?", "Qual?")}
           ${sn("possui_deficiencia", "Possui deficiência, transtorno do espectro autista ou altas habilidades/superdotação?", "Qual?")}
           ${sn("possui_transtorno", "Possui transtorno(s) que impacta(m) o desenvolvimento da aprendizagem?", "Qual?")}
+          ${sn("necessita_cuidador", "Necessita de cuidador?")}
+          <label>CID / laudo<input name="cid_laudo" value="${val(A.cid_laudo)}"></label>
           ${sn("transporte_escolar", "Utiliza transporte da escola?")}
           ${sn("bolsa_familia", "O estudante é beneficiário do Bolsa Família?")}
           <label class="full">Observações<textarea name="observacoes" rows="2">${esc(A.observacoes)}</textarea></label>
@@ -645,7 +678,13 @@
       </fieldset>
       <div class="rodape-modal">
         <button type="button" class="btn" id="cancelar">${ro ? "Fechar" : "Cancelar"}</button>
-        ${ro ? "" : '<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="matricular">Salvar e matricular</button>'}
+        ${
+          ro
+            ? ""
+            : a.status_cadastro === "a_revisar"
+              ? '<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="revisar">Salvar e marcar como revisado</button>'
+              : '<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="matricular">Salvar e matricular</button>'
+        }
       </div>
     </form>`;
   }
@@ -778,7 +817,9 @@
         e.preventDefault();
         const acao = e.submitter && e.submitter.value;
         limparFaltas(form);
-        const faltas = faltasAluno(form);
+        const importado = a.status_cadastro === "a_revisar";
+        const parcial = importado && acao === "salvar"; // guardar o progresso sem exigir tudo
+        const faltas = parcial ? [] : faltasAluno(form);
         if (acao === "matricular") {
           const { count, error } = await sb.from("turmas").select("id", { count: "exact", head: true }).eq("ano_letivo", state.ano);
           if (!error && !count) {
@@ -792,8 +833,8 @@
           mostrarFaltas(form, faltas);
           return;
         }
-        idAtual = await salvarAluno(form, idAtual, a.foto_path, fotoNova, fotoRemover);
-        aviso("Estudante salvo.");
+        idAtual = await salvarAluno(form, idAtual, a.foto_path, fotoNova, fotoRemover, { parcial, revisar: acao === "revisar" });
+        aviso(acao === "revisar" ? "Cadastro revisado." : "Estudante salvo.");
         const nome = form.elements.nome.value.trim();
         fecharModal();
         if (acao === "matricular") await abrirNovaMatricula({ id: idAtual, nome });
@@ -802,7 +843,7 @@
     );
   }
 
-  async function salvarAluno(form, id, fotoAtual, fotoNova, fotoRemover) {
+  async function salvarAluno(form, id, fotoAtual, fotoNova, fotoRemover, opcoes = {}) {
     const f = new FormData(form);
     const g = (k) => String(f.get(k) ?? "").trim();
     const num = (k, rot) => {
@@ -814,14 +855,14 @@
     const sim = (k) => g(k) === "Sim";
 
     if (!g("nome")) throw new Error("Informe o nome civil do estudante.");
-    if (g("cpf") && !validarCPF(g("cpf"))) throw new Error("CPF do estudante inválido.");
+    if (!opcoes.parcial && g("cpf") && !validarCPF(g("cpf"))) throw new Error("CPF do estudante inválido.");
 
     const comp = g("composicao_familiar");
     const vinc = VINCULOS[comp];
     const resp = [];
     for (const o of [1, 2]) {
       const cpf = digits(g(`r${o}_cpf`));
-      if (cpf && !validarCPF(cpf)) throw new Error(`CPF inválido na filiação (${ROTULOS_FIL[comp][o - 1]}).`);
+      if (!opcoes.parcial && cpf && !validarCPF(cpf)) throw new Error(`CPF inválido na filiação (${ROTULOS_FIL[comp][o - 1]}).`);
       resp.push({
         rid: g(`r${o}_id`),
         reg: {
@@ -832,6 +873,9 @@
           cpf: cpf || null,
           telefone: g(`r${o}_tel`) || null,
           email: g(`r${o}_email`) || null,
+          rg: g(`r${o}_rg`) || null,
+          profissao: g(`r${o}_profissao`) || null,
+          endereco: g(`r${o}_endereco`) || null,
         },
       });
     }
@@ -874,7 +918,19 @@
       bolsa_familia: sim("bolsa_familia"),
       composicao_familiar: comp,
       observacoes: g("observacoes") || null,
+      tipo_estudante: g("tipo_estudante") || null,
+      tipo_rg: g("tipo_rg") || null,
+      tipo_certidao: g("tipo_certidao") || null,
+      cartao_sus: digits(g("cartao_sus")) || null,
+      tamanho_calca: g("tamanho_calca") || null,
+      necessita_cuidador: sim("necessita_cuidador"),
+      cid_laudo: g("cid_laudo") || null,
     };
+    if (opcoes.revisar) {
+      aluno.status_cadastro = "revisado";
+      aluno.revisado_por = (state.perfil && state.perfil.nome) || null;
+      aluno.revisado_em = new Date().toISOString();
+    }
 
     let alunoId = id;
     if (id) {
@@ -1145,13 +1201,14 @@
           const r = await sb
             .from("alunos")
             .select("id,nome,cpf,data_nascimento")
+            .eq("status_cadastro", "revisado")
             .or(d.length >= 3 ? `nome.ilike.%${termo}%,cpf.ilike.%${d}%` : `nome.ilike.%${termo}%`)
             .order("nome")
             .limit(12)
             .then(ok);
           $("#res-aluno").innerHTML = r.length
             ? r.map((a) => `<button type="button" data-id="${a.id}">${esc(a.nome)} <span class="muted">${a.data_nascimento ? "· " + fmtData(a.data_nascimento) : ""} ${a.cpf ? "· " + fmtCPF(a.cpf) : ""}</span></button>`).join("")
-            : '<p class="muted">Nenhum estudante encontrado. Cadastre-o primeiro em Estudantes.</p>';
+            : '<p class="muted">Nenhum estudante encontrado. Cadastre-o em Estudantes. Se ele veio do sistema antigo, o cadastro precisa ser revisado antes (Estudantes → Revisar).</p>';
         }),
         300
       );
