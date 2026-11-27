@@ -197,3 +197,7 @@ form input, form select, form textarea { scroll-margin-top: 150px; }
   .topo { padding: 8px 12px; }
 }
 .idade { color: var(--azul-esc); font-weight: 600; }
+
+/* revisão de cadastros importados */
+.aviso-revisao { background: #fff1d9; border: 1px solid #ecc98a; color: #6b4300; border-radius: 10px; padding: 10px 14px; margin: 8px 0 12px; font-size: 14px; line-height: 1.45; }
+.barra-ferr select#filtro-status { width: auto; }
