@@ -683,7 +683,7 @@
             ? ""
             : a.status_cadastro === "a_revisar"
               ? '<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="revisar">Salvar e marcar como revisado</button>'
-              : '<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="matricular">Salvar e matricular</button>'
+              : `${a.id && a.revisado_em ? '<button type="button" class="btn" id="reabrir-revisao" title="Volta o cadastro para a situação A revisar">Desmarcar revisão</button>' : ""}<button class="btn" value="salvar">Salvar</button><button class="btn primary" value="matricular">Salvar e matricular</button>`
         }
       </div>
     </form>`;
@@ -714,6 +714,20 @@
       mostrar();
     }
     $("#cancelar").addEventListener("click", fecharModal);
+    const btnReabrir = $("#reabrir-revisao");
+    if (btnReabrir) {
+      btnReabrir.addEventListener(
+        "click",
+        seguro(async () => {
+          if (!confirm("Desmarcar a revisão? O cadastro volta para “A revisar” e não poderá ser matriculado até ser revisado de novo.")) return;
+          const { error } = await sb.from("alunos").update({ status_cadastro: "a_revisar", revisado_por: null, revisado_em: null }).eq("id", a.id);
+          if (error) throw error;
+          aviso("Revisão desmarcada: o cadastro voltou para “A revisar”.");
+          fecharModal();
+          if (state.view === "alunos") await ir("alunos");
+        })
+      );
+    }
 
     // mostrar/ocultar campos "Qual?"
     form.querySelectorAll("select[data-toggle]").forEach((s) => {
