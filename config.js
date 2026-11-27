@@ -32,7 +32,7 @@ window.APP_CONFIG = {
 
   // Listas de opções
   SERIES: ["1ª série", "2ª série", "3ª série", "Ciclo V", "Ciclo VI"],
-  TURNOS: ["Integral", "Noturno"],
+  TURNOS: ["Integral", "EJA"],
   TURMAS_NOMES: ["A", "B", "Ciclo V", "Ciclo VI"],
   RACAS: ["Branca", "Preta", "Parda", "Amarela", "Indígena", "Não declarada"],
 
