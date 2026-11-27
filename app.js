@@ -402,6 +402,7 @@
     matriculas: () => viewMatriculas(),
     turmas: () => viewTurmas(),
     relatorio: () => viewRelatorio(),
+    exclusoes: () => viewExclusoes(),
   };
   async function ir(nome) {
     state.view = nome;
@@ -425,6 +426,13 @@
     const vagas = turmas.reduce((s, t) => s + t.vagas, 0);
     const ocup = turmas.reduce((s, t) => s + t.ocupadas, 0);
     const comPend = mats.filter((m) => pendencias(m).length > 0).length;
+    let pedidosPend = 0;
+    if (ehDirecao()) {
+      try {
+        const r = await sb.from("pedidos_exclusao").select("id", { count: "exact", head: true }).eq("status", "pendente");
+        if (!r.error) pedidosPend = r.count || 0;
+      } catch (_) { /* tabela ainda não criada */ }
+    }
     let aRevisar = 0;
     try {
       const r = await sb.from("alunos").select("id", { count: "exact", head: true }).eq("status_cadastro", "a_revisar");
@@ -436,6 +444,7 @@
         <div class="kpi"><b>${ocup}</b><span>matrículas ativas</span></div>
         <div class="kpi"><b>${Math.max(vagas - ocup, 0)}</b><span>vagas livres (de ${vagas})</span></div>
         <div class="kpi"><b>${comPend}</b><span>matrículas com documentos pendentes</span></div>
+        ${pedidosPend ? `<div class="kpi"><b>${pedidosPend}</b><span>pedidos de exclusão aguardando a sua decisão (menu Exclusões)</span></div>` : ""}
         ${aRevisar ? `<div class="kpi"><b>${aRevisar}</b><span>cadastros importados aguardando revisão (em Estudantes)</span></div>` : ""}
       </div>
       ${
@@ -500,7 +509,7 @@
               <td class="acoes">
                 <button class="link" data-acao="abrir" data-id="${a.id}">${podeEditar() ? (a.status_cadastro === "a_revisar" ? "Revisar" : "Editar") : "Ver"}</button>
                 ${podeEditar() && a.status_cadastro !== "a_revisar" ? `<button class="link" data-acao="matricular" data-id="${a.id}">Matricular</button>` : ""}
-                ${ehDirecao() ? `<button class="link perigo" data-acao="excluir" data-id="${a.id}">Excluir</button>` : ""}
+                ${ehDirecao() ? `<button class="link perigo" data-acao="excluir" data-id="${a.id}">Excluir</button>` : podeEditar() ? `<button class="link perigo" data-acao="solicitar" data-id="${a.id}">Solicitar exclusão</button>` : ""}
               </td></tr>`;
           })
           .join("")}
@@ -525,6 +534,9 @@
         else if (b.dataset.acao === "matricular") {
           const a = await sb.from("alunos").select("id,nome").eq("id", id).single().then(ok);
           await abrirNovaMatricula(a);
+        } else if (b.dataset.acao === "solicitar") {
+          const a = await sb.from("alunos").select("nome").eq("id", id).single().then(ok);
+          await solicitarExclusao("estudante", id, a.nome, null);
         } else if (b.dataset.acao === "excluir") {
           if (!confirm("Excluir este estudante e a filiação cadastrada? Esta ação não pode ser desfeita.\n\n(Só é possível se ele não tiver matrículas.)")) return;
           const a = await sb.from("alunos").select("foto_path").eq("id", id).single().then(ok);
@@ -1102,7 +1114,7 @@
                   <button class="link" data-acao="ficha" data-id="${m.id}">Ficha</button>
                   ${p.length ? `<button class="link" data-acao="pendencia" data-id="${m.id}">Declaração de pendência</button>` : ""}
                   ${podeEditar() ? `<button class="link" data-acao="editar" data-id="${m.id}">Editar</button>` : ""}
-                  ${ehDirecao() ? `<button class="link perigo" data-acao="excluir" data-id="${m.id}">Excluir</button>` : ""}
+                  ${ehDirecao() ? `<button class="link perigo" data-acao="excluir" data-id="${m.id}">Excluir</button>` : podeEditar() ? `<button class="link perigo" data-acao="solicitar" data-id="${m.id}">Solicitar exclusão</button>` : ""}
                 </td></tr>`;
             })
             .join("")}
@@ -1130,7 +1142,10 @@
         if (b.dataset.acao === "ficha") await imprimirFicha(id);
         else if (b.dataset.acao === "pendencia") await imprimirFicha(id, true);
         else if (b.dataset.acao === "editar") await abrirEditarMatricula(id);
-        else if (b.dataset.acao === "excluir") {
+        else if (b.dataset.acao === "solicitar") {
+          const m = dados.find((x) => x.id === id);
+          await solicitarExclusao("matricula", id, m.alunos.nome, `Matrícula ${numMat(m)} – ${turmaRotulo(m.turmas)}`);
+        } else if (b.dataset.acao === "excluir") {
           const m = dados.find((x) => x.id === id);
           if (
             !confirm(
@@ -1143,6 +1158,84 @@
           aviso("Matrícula excluída.");
           await ir("matriculas");
         }
+      })
+    );
+  }
+
+  /* ====================================================================
+     PEDIDOS DE EXCLUSÃO (secretaria solicita, direção aprova)
+     ==================================================================== */
+  async function solicitarExclusao(tipo, alvoId, nome, detalhe) {
+    const motivo = (prompt(`Solicitar exclusão de ${tipo === "estudante" ? "estudante" : "matrícula"}: ${nome}\n\nInforme o motivo (a direção vai analisar o pedido):`) || "").trim();
+    if (!motivo) return;
+    const { error } = await sb.from("pedidos_exclusao").insert({
+      tipo, alvo_id: alvoId, alvo_nome: nome, detalhe, motivo,
+      solicitado_por: (state.perfil && state.perfil.nome) || null,
+    });
+    if (error) {
+      if (error.code === "23505") throw new Error("Já existe um pedido de exclusão pendente para este item.");
+      if (error.code === "42P01" || /pedidos_exclusao/.test(error.message || "")) throw new Error("Rode o arquivo atualizacao-exclusoes.sql no Supabase para ativar os pedidos de exclusão.");
+      throw error;
+    }
+    aviso("Pedido enviado. A exclusão só acontece depois da aprovação da direção.");
+  }
+
+  async function viewExclusoes() {
+    const pedidos = await sb.from("pedidos_exclusao").select("*").order("solicitado_em", { ascending: false }).limit(300).then(ok);
+    const pend = pedidos.filter((p) => p.status === "pendente");
+    const hist = pedidos.filter((p) => p.status !== "pendente");
+    const quando = (d) => (d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "");
+    const tipoTxt = (p) => (p.tipo === "estudante" ? "Estudante" : "Matrícula");
+    $("#conteudo").innerHTML = `
+      <div class="barra-ferr"><h2>Pedidos de exclusão</h2></div>
+      <p class="muted">A secretaria solicita; a exclusão só acontece quando a direção aprova. Fica um registro de quem pediu, quem decidiu e quando.</p>
+      <h3>Aguardando decisão (${pend.length})</h3>
+      <div id="area-pend">${
+        pend.length
+          ? `<div class="tabela-wrap"><table><thead><tr><th>Tipo</th><th>Item</th><th>Motivo</th><th>Solicitado por</th><th></th></tr></thead><tbody>
+          ${pend.map((p) => `<tr><td>${tipoTxt(p)}</td><td>${esc(p.alvo_nome)}${p.detalhe ? `<br><span class="muted">${esc(p.detalhe)}</span>` : ""}</td>
+            <td>${esc(p.motivo)}</td><td>${esc(p.solicitado_por)}<br><span class="muted">${quando(p.solicitado_em)}</span></td>
+            <td class="acoes">${ehDirecao() ? `<button class="link perigo" data-acao="aprovar" data-id="${p.id}">Aprovar e excluir</button><button class="link" data-acao="recusar" data-id="${p.id}">Recusar</button>` : '<span class="muted">aguardando a direção</span>'}</td></tr>`).join("")}
+          </tbody></table></div>`
+          : '<p class="muted">Nenhum pedido pendente.</p>'
+      }</div>
+      <h3 style="margin-top:22px">Histórico</h3>
+      ${
+        hist.length
+          ? `<div class="tabela-wrap"><table><thead><tr><th>Tipo</th><th>Item</th><th>Motivo</th><th>Solicitado por</th><th>Decisão</th></tr></thead><tbody>
+          ${hist.map((p) => `<tr><td>${tipoTxt(p)}</td><td>${esc(p.alvo_nome)}${p.detalhe ? `<br><span class="muted">${esc(p.detalhe)}</span>` : ""}</td><td>${esc(p.motivo)}</td>
+            <td>${esc(p.solicitado_por)}<br><span class="muted">${quando(p.solicitado_em)}</span></td>
+            <td><span class="tag ${p.status === "aprovado" ? "erro" : "ok"}">${p.status === "aprovado" ? "Excluído" : "Recusado"}</span><br><span class="muted">${esc(p.decidido_por)} · ${quando(p.decidido_em)}</span></td></tr>`).join("")}
+          </tbody></table></div>`
+          : '<p class="muted">Nada decidido ainda.</p>'
+      }`;
+    $("#area-pend").addEventListener(
+      "click",
+      seguro(async (e) => {
+        const b = e.target.closest("button[data-acao]");
+        if (!b || !ehDirecao()) return;
+        const p = pend.find((x) => x.id === Number(b.dataset.id));
+        const decisao = { decidido_por: (state.perfil && state.perfil.nome) || null, decidido_em: new Date().toISOString() };
+        if (b.dataset.acao === "recusar") {
+          const { error } = await sb.from("pedidos_exclusao").update({ ...decisao, status: "recusado" }).eq("id", p.id);
+          if (error) throw error;
+          aviso("Pedido recusado.");
+        } else {
+          if (!confirm(`Aprovar e EXCLUIR DEFINITIVAMENTE ${p.tipo === "estudante" ? "o estudante" : "a matrícula de"} ${p.alvo_nome}?\n\nEsta ação não pode ser desfeita.`)) return;
+          if (p.tipo === "matricula") {
+            const { error } = await sb.from("matriculas").delete().eq("id", p.alvo_id);
+            if (error) throw error;
+          } else {
+            const r = await sb.from("alunos").select("foto_path").eq("id", p.alvo_id).maybeSingle();
+            const { error } = await sb.from("alunos").delete().eq("id", p.alvo_id);
+            if (error) throw error;
+            if (r.data && r.data.foto_path) await sb.storage.from(BUCKET).remove([r.data.foto_path]);
+          }
+          const { error } = await sb.from("pedidos_exclusao").update({ ...decisao, status: "aprovado" }).eq("id", p.id);
+          if (error) throw error;
+          aviso("Pedido aprovado e item excluído.");
+        }
+        await ir("exclusoes");
       })
     );
   }
