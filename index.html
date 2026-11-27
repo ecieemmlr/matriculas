@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Sistema de Matrículas</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ===================== LOGIN ===================== -->
+  <section id="tela-login" class="login" hidden>
+    <form id="form-login" class="card login-card">
+      <h1>Sistema de Matrículas</h1>
+      <p class="muted" id="login-escola"></p>
+      <label>E-mail
+        <input type="email" name="email" required autocomplete="username">
+      </label>
+      <label>Senha
+        <input type="password" name="senha" required autocomplete="current-password">
+      </label>
+      <p id="login-erro" class="erro" role="alert"></p>
+      <button class="btn primary" type="submit">Entrar</button>
+    </form>
+  </section>
+
+  <!-- ===================== APLICATIVO ===================== -->
+  <section id="tela-app" hidden>
+    <header class="topo">
+      <div class="marca">
+        <strong id="app-escola"></strong>
+        <span class="muted">Matrículas</span>
+      </div>
+      <nav id="menu">
+        <button data-view="painel">Painel</button>
+        <button data-view="alunos">Estudantes</button>
+        <button data-view="matriculas">Matrículas</button>
+        <button data-view="turmas">Turmas</button>
+        <button data-view="relatorio">Relatório</button>
+      </nav>
+      <div class="usuario">
+        <label class="ano">Ano letivo
+          <input type="number" id="ano" min="2000" max="2100">
+        </label>
+        <span id="usuario-nome"></span>
+        <button id="btn-sair" class="btn">Sair</button>
+      </div>
+    </header>
+    <main id="conteudo"></main>
+  </section>
+
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
