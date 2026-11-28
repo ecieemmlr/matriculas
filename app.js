@@ -1325,36 +1325,44 @@
       if (chk) chk.checked = !!aluno.foto_path;
     };
 
-    let t;
+    // busca enquanto digita: carrega a lista uma vez e filtra na tela (sem diferenciar maiúsculas e acentos)
     const busca = $("#busca-aluno-mat");
+    const semAcento = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    let todos = null;
+    const carregarTodos = async () => {
+      if (!todos) {
+        todos = (
+          await sb.from("alunos").select("id,nome,cpf,data_nascimento,status_cadastro").order("nome").limit(3000).then(ok)
+        ).map((a) => ({ ...a, _n: semAcento(a.nome), _c: digits(a.cpf) }));
+      }
+      return todos;
+    };
+    const linhaAluno = (a, bloqueado) =>
+      `<button type="button" ${bloqueado ? "disabled" : `data-id="${a.id}"`}>${esc(a.nome)} <span class="muted">${a.data_nascimento ? "· " + fmtData(a.data_nascimento) : ""} ${a.cpf ? "· " + fmtCPF(a.cpf) : ""}${bloqueado ? " · A revisar (revise antes de matricular)" : ""}</span></button>`;
+    const buscar = seguro(async () => {
+      const termo = semAcento(busca.value).trim();
+      if (!termo) {
+        $("#res-aluno").innerHTML = "";
+        return;
+      }
+      const lista = await carregarTodos();
+      const partes = termo.split(/\s+/);
+      const d = digits(termo);
+      const acha = (a) => (d.length >= 3 && a._c.includes(d)) || partes.every((p) => a._n.includes(p));
+      const pontua = (a) => (a._n.startsWith(termo) ? 0 : a._n.split(" ").some((w) => w.startsWith(partes[0])) ? 1 : 2);
+      const achados = lista.filter(acha).sort((x, y) => pontua(x) - pontua(y) || x._n.localeCompare(y._n));
+      const ok_ = achados.filter((a) => a.status_cadastro !== "a_revisar");
+      const rev = achados.filter((a) => a.status_cadastro === "a_revisar");
+      let html = ok_.slice(0, 15).map((a) => linhaAluno(a, false)).join("");
+      if (ok_.length > 15) html += `<p class="muted">Mostrando 15 de ${ok_.length}. Continue digitando para refinar.</p>`;
+      if (rev.length) html += `<p class="muted" style="margin:6px 0 2px">Ainda não revisados (não podem ser matriculados):</p>` + rev.slice(0, 5).map((a) => linhaAluno(a, true)).join("");
+      $("#res-aluno").innerHTML = html || '<p class="muted">Nenhum estudante encontrado. Cadastre-o em Estudantes.</p>';
+    });
     busca.addEventListener("keydown", (e) => {
       if (e.key === "Enter") e.preventDefault();
     });
-    busca.addEventListener("input", () => {
-      clearTimeout(t);
-      t = setTimeout(
-        seguro(async () => {
-          const termo = busca.value.trim().replace(/[,()%*\\]/g, " ");
-          if (termo.length < 2) {
-            $("#res-aluno").innerHTML = "";
-            return;
-          }
-          const d = digits(termo);
-          const r = await sb
-            .from("alunos")
-            .select("id,nome,cpf,data_nascimento")
-            .eq("status_cadastro", "revisado")
-            .or(d.length >= 3 ? `nome.ilike.%${termo}%,cpf.ilike.%${d}%` : `nome.ilike.%${termo}%`)
-            .order("nome")
-            .limit(12)
-            .then(ok);
-          $("#res-aluno").innerHTML = r.length
-            ? r.map((a) => `<button type="button" data-id="${a.id}">${esc(a.nome)} <span class="muted">${a.data_nascimento ? "· " + fmtData(a.data_nascimento) : ""} ${a.cpf ? "· " + fmtCPF(a.cpf) : ""}</span></button>`).join("")
-            : '<p class="muted">Nenhum estudante encontrado. Cadastre-o em Estudantes. Se ele veio do sistema antigo, o cadastro precisa ser revisado antes (Estudantes → Revisar).</p>';
-        }),
-        300
-      );
-    });
+    busca.addEventListener("input", buscar);
+    busca.addEventListener("focus", () => { carregarTodos().catch(() => {}); });
     $("#res-aluno").addEventListener("click", seguro(async (e) => {
       const b = e.target.closest("button[data-id]");
       if (b) await escolher(Number(b.dataset.id));
