@@ -172,6 +172,7 @@
       return "Registro duplicado.";
     }
     if (e.code === "23503") return "Não é possível excluir: existem registros ligados a este item (por exemplo, matrículas).";
+    if (/Could not find the function|schema cache/i.test(msg)) return "Falta rodar o arquivo atualizacao-lixeira.sql no Supabase.";
     if (e.code === "42501" || /row-level security/i.test(msg)) return "Você não tem permissão para esta ação.";
     if (/Failed to fetch|NetworkError/i.test(msg)) return "Sem conexão com a internet ou com o servidor. Tente novamente.";
     return msg;
@@ -393,6 +394,7 @@
     $("#app-escola").textContent = cfg.ESCOLA_CURTO;
     $("#usuario-nome").textContent = `${perfil.nome} (${PAPEIS[perfil.papel]})`;
     $("#ano").value = state.ano;
+    document.querySelectorAll('#menu button[data-view="lixeira"]').forEach((b) => (b.hidden = !ehDirecao()));
     await ir("painel");
   }
 
@@ -403,6 +405,7 @@
     turmas: () => viewTurmas(),
     relatorio: () => viewRelatorio(),
     exclusoes: () => viewExclusoes(),
+    lixeira: () => viewLixeira(),
   };
   async function ir(nome) {
     state.view = nome;
@@ -538,12 +541,10 @@
           const a = await sb.from("alunos").select("nome").eq("id", id).single().then(ok);
           await solicitarExclusao("estudante", id, a.nome, null);
         } else if (b.dataset.acao === "excluir") {
-          if (!confirm("Excluir este estudante e a filiação cadastrada? Esta ação não pode ser desfeita.\n\n(Só é possível se ele não tiver matrículas.)")) return;
-          const a = await sb.from("alunos").select("foto_path").eq("id", id).single().then(ok);
-          const { error } = await sb.from("alunos").delete().eq("id", id);
+          if (!confirm("Excluir este estudante?\n\nEle (com a filiação e as matrículas) vai para a Lixeira, de onde você pode restaurar depois.")) return;
+          const { error } = await sb.rpc("mover_para_lixeira", { p_tipo: "estudante", p_id: id });
           if (error) throw error;
-          if (a.foto_path) await sb.storage.from(BUCKET).remove([a.foto_path]);
-          aviso("Estudante excluído.");
+          aviso("Estudante movido para a Lixeira.");
           await carregar();
         }
       })
@@ -1149,13 +1150,13 @@
           const m = dados.find((x) => x.id === id);
           if (
             !confirm(
-              `Excluir DEFINITIVAMENTE a matrícula ${numMat(m)} de ${m.alunos.nome}?\n\nEsta ação não pode ser desfeita. Se o estudante apenas saiu da escola, prefira Editar → Situação (Cancelada ou Transferida), que mantém o histórico.`
+              `Excluir a matrícula ${numMat(m)} de ${m.alunos.nome}?\n\nEla vai para a Lixeira, de onde você pode restaurar depois. Se o estudante apenas saiu da escola, prefira Editar → Situação (Cancelada ou Transferida), que mantém o histórico.`
             )
           )
             return;
-          const apagadas = await sb.from("matriculas").delete().eq("id", id).select("id").then(ok);
-          if (!apagadas.length) throw new Error("Não foi possível excluir a matrícula (sem permissão).");
-          aviso("Matrícula excluída.");
+          const { error } = await sb.rpc("mover_para_lixeira", { p_tipo: "matricula", p_id: id, p_detalhe: `Matrícula ${numMat(m)} – ${turmaRotulo(m.turmas)}` });
+          if (error) throw error;
+          aviso("Matrícula movida para a Lixeira.");
           await ir("matriculas");
         }
       })
@@ -1178,6 +1179,49 @@
       throw error;
     }
     aviso("Pedido enviado. A exclusão só acontece depois da aprovação da direção.");
+  }
+
+  async function viewLixeira() {
+    if (!ehDirecao()) {
+      $("#conteudo").innerHTML = '<p class="erro">Somente a direção acessa a Lixeira.</p>';
+      return;
+    }
+    const itens = await sb.from("lixeira").select("*").eq("status", "na_lixeira").order("excluido_em", { ascending: false }).then(ok);
+    const quando = (d) => (d ? new Date(d).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "");
+    $("#conteudo").innerHTML = `
+      <div class="barra-ferr"><h2>Lixeira</h2></div>
+      <p class="muted">Itens excluídos ficam aqui e não aparecem em listas, relatórios nem na contagem de vagas. Você pode restaurar ou apagar de vez.
+      Se um estudante for restaurado, a filiação e as matrículas dele voltam juntas. Para restaurar uma matrícula, o estudante precisa estar no sistema.</p>
+      <div id="area-lixeira">${
+        itens.length
+          ? `<div class="tabela-wrap"><table><thead><tr><th>Tipo</th><th>Item</th><th>Excluído por</th><th>Motivo</th><th></th></tr></thead><tbody>
+          ${itens.map((x) => `<tr><td>${x.tipo === "estudante" ? "Estudante" : "Matrícula"}</td>
+            <td>${esc(x.alvo_nome)}${x.detalhe ? `<br><span class="muted">${esc(x.detalhe)}</span>` : ""}</td>
+            <td>${esc(x.excluido_por)}<br><span class="muted">${quando(x.excluido_em)}</span></td><td>${esc(x.motivo)}</td>
+            <td class="acoes"><button class="link" data-acao="restaurar" data-id="${x.id}">Restaurar</button><button class="link perigo" data-acao="apagar" data-id="${x.id}">Apagar de vez</button></td></tr>`).join("")}
+          </tbody></table></div>`
+          : '<p class="muted">A lixeira está vazia.</p>'
+      }</div>`;
+    $("#area-lixeira").addEventListener(
+      "click",
+      seguro(async (e) => {
+        const b = e.target.closest("button[data-acao]");
+        if (!b) return;
+        const x = itens.find((i) => i.id === Number(b.dataset.id));
+        if (b.dataset.acao === "restaurar") {
+          const { error } = await sb.rpc("restaurar_da_lixeira", { p_id: x.id });
+          if (error) throw error;
+          aviso("Restaurado.");
+        } else {
+          if (!confirm(`Apagar DEFINITIVAMENTE ${x.alvo_nome}?\n\nOs dados serão eliminados e não poderão mais ser recuperados.`)) return;
+          const { data, error } = await sb.rpc("apagar_da_lixeira", { p_id: x.id });
+          if (error) throw error;
+          if (data) await sb.storage.from(BUCKET).remove([data]);
+          aviso("Apagado definitivamente.");
+        }
+        await ir("lixeira");
+      })
+    );
   }
 
   async function viewExclusoes() {
@@ -1221,19 +1265,10 @@
           if (error) throw error;
           aviso("Pedido recusado.");
         } else {
-          if (!confirm(`Aprovar e EXCLUIR DEFINITIVAMENTE ${p.tipo === "estudante" ? "o estudante" : "a matrícula de"} ${p.alvo_nome}?\n\nEsta ação não pode ser desfeita.`)) return;
-          if (p.tipo === "matricula") {
-            const { error } = await sb.from("matriculas").delete().eq("id", p.alvo_id);
-            if (error) throw error;
-          } else {
-            const r = await sb.from("alunos").select("foto_path").eq("id", p.alvo_id).maybeSingle();
-            const { error } = await sb.from("alunos").delete().eq("id", p.alvo_id);
-            if (error) throw error;
-            if (r.data && r.data.foto_path) await sb.storage.from(BUCKET).remove([r.data.foto_path]);
-          }
-          const { error } = await sb.from("pedidos_exclusao").update({ ...decisao, status: "aprovado" }).eq("id", p.id);
+          if (!confirm(`Aprovar a exclusão ${p.tipo === "estudante" ? "do estudante" : "da matrícula de"} ${p.alvo_nome}?\n\nO item vai para a Lixeira, de onde você pode restaurar depois.`)) return;
+          const { error } = await sb.rpc("mover_para_lixeira", { p_tipo: p.tipo, p_id: p.alvo_id, p_motivo: p.motivo, p_detalhe: p.detalhe, p_pedido: p.id });
           if (error) throw error;
-          aviso("Pedido aprovado e item excluído.");
+          aviso("Pedido aprovado: item movido para a Lixeira.");
         }
         await ir("exclusoes");
       })
